@@ -68,8 +68,9 @@ const CREATE_TRANSACTION = `
   }
 `;
 
-async function graphql(query, variables = {}) {
+async function graphql(query, variables = {}, signal = undefined) {
   const response = await fetch("/graphql", {
+    signal,
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -118,6 +119,9 @@ async function loadAccounts() {
   }
 }
 
+// Controller of the latest series request; only its response may be rendered.
+let seriesController = null;
+
 async function loadSeries() {
   if (!elements.account.value) return;
   const requestedAccount = elements.account.value;
@@ -125,22 +129,31 @@ async function loadSeries() {
   const requestedTo = elements.toDate.value;
   const delayMs = Number(elements.delay.value);
 
+  // TODO EXAMEN 4 — RESPUESTAS FUERA DE ORDEN
+  // A new request aborts the previous one. The identity check also covers a
+  // response that already resolved before abort() could cancel it.
+  seriesController?.abort();
+  const controller = new AbortController();
+  seriesController = controller;
+
   setStatus(`Consultando ${requestedFrom} a ${requestedTo}…`);
   try {
-    const data = await graphql(SERIES_QUERY, {
-      accountId: requestedAccount,
-      fromDate: requestedFrom,
-      toDate: requestedTo,
-      delayMs,
-    });
-
-    // TODO EXAMEN 4 — RESPUESTAS FUERA DE ORDEN
-    // Si una petición lenta termina después que otra más reciente, este código
-    // pinta datos obsoletos. Implementa una estrategia y explica en README.md
-    // por qué elegiste AbortController, un número de secuencia u otra opción.
+    const data = await graphql(
+      SERIES_QUERY,
+      {
+        accountId: requestedAccount,
+        fromDate: requestedFrom,
+        toDate: requestedTo,
+        delayMs,
+      },
+      controller.signal,
+    );
+    if (controller !== seriesController) return;
     renderSeries(data.accountFinancialSeries);
     setStatus(`Actualizado: ${data.accountFinancialSeries.accountName}.`);
   } catch (error) {
+    // A cancelled or superseded request is not an error: the newer one owns the UI.
+    if (error.name === "AbortError" || controller !== seriesController) return;
     setStatus(error.message, true);
     clearDashboard();
   }
