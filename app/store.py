@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal
 from threading import RLock
 
+from .errors import ValidationError
 from .models import Account, Session, Transaction, TransactionType
 
 
@@ -165,6 +166,33 @@ class Store:
             # importe normalizado. Lanza ValidationError importada desde
             # app.errors: un ValueError no llega al cliente. El mensaje debe
             # contener la frase "otros datos".
+            #
+            # La llave es única por empresa: así una empresa no puede detectar
+            # ni bloquear las llaves que usa otra.
+            company_id = self._company_of(account_id)
+            existing = next(
+                (
+                    item
+                    for item in self.transactions
+                    if item.idempotency_key == idempotency_key
+                    and self._company_of(item.account_id) == company_id
+                ),
+                None,
+            )
+            if existing is not None:
+                # Decimal compara por valor: "25", "25.0" y "25.00" son el mismo importe.
+                same_operation = (
+                    existing.account_id == account_id
+                    and existing.transaction_date == transaction_date
+                    and existing.transaction_type == transaction_type
+                    and existing.amount == amount
+                )
+                if not same_operation:
+                    raise ValidationError(
+                        "La llave de idempotencia ya se usó con otros datos"
+                    )
+                return replace(existing)
+
             transaction = Transaction(
                 id=f"tx-{self._next_transaction}",
                 account_id=account_id,
@@ -176,6 +204,12 @@ class Store:
             self._next_transaction += 1
             self.transactions.append(transaction)
             return replace(transaction)
+
+    def _company_of(self, account_id: str) -> str | None:
+        return next(
+            (account.company_id for account in self.accounts if account.id == account_id),
+            None,
+        )
 
 
 store = Store()
