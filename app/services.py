@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from .auth import require_permission
@@ -64,16 +64,29 @@ def build_financial_series(
     )
 
     for transaction in transactions:
-        if from_date <= transaction.transaction_date <= to_date:
-            bucket = by_day[transaction.transaction_date]
-            if transaction.transaction_type == "INCOME":
-                bucket["income"] += transaction.amount
-            else:
-                bucket["expense"] += transaction.amount
+        if not transaction.is_active or transaction.transaction_date > to_date:
+            continue
+        signed = (
+            transaction.amount
+            if transaction.transaction_type == "INCOME"
+            else -transaction.amount
+        )
+        # Lo anterior al período ya forma parte del saldo inicial, no de la serie.
+        if transaction.transaction_date < from_date:
+            opening_balance += signed
+            continue
+        bucket = by_day[transaction.transaction_date]
+        if transaction.transaction_type == "INCOME":
+            bucket["income"] += transaction.amount
+        else:
+            bucket["expense"] += transaction.amount
 
     balance = opening_balance
     points: list[FinancialPoint] = []
-    for current_date in sorted(by_day):
+    # Se recorre el calendario completo para que los días sin movimientos
+    # aparezcan en cero en lugar de desaparecer de la serie.
+    for offset in range((to_date - from_date).days + 1):
+        current_date = from_date + timedelta(days=offset)
         income = by_day[current_date]["income"]
         expense = by_day[current_date]["expense"]
         net = income - expense
